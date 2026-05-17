@@ -1,7 +1,6 @@
 """Query router: classifies user queries before the agent processes them."""
 
 from enum import Enum
-from typing import Literal
 
 from langchain_core.messages import HumanMessage, SystemMessage
 from langchain_openai import ChatOpenAI

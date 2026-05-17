@@ -2,9 +2,10 @@
 
 import os
 
-from langchain_core.messages import AIMessage, HumanMessage, SystemMessage
-from langchain_openai import ChatOpenAI
 from langchain.agents import create_agent
+from langchain_core.messages import AIMessage, HumanMessage
+from langchain_openai import ChatOpenAI
+from langgraph.errors import GraphRecursionError
 from langgraph.graph import END, START, StateGraph
 
 from .router import QueryType, create_router
@@ -26,8 +27,13 @@ The dataset contains customer service interactions with these columns:
 - response: the agent's response
 
 Use the available tools to answer questions about this data. You can chain multiple tools \
-to answer complex questions (e.g., filter first, then count). Always base your answers on \
-actual data from the tools — never make up numbers or examples.\
+to answer complex questions (e.g., inspect matching intents or categories, then count or \
+fetch examples). Always base your answers on actual data from the tools — never make up \
+numbers or examples.
+
+Your final response must be a direct final answer to the user's question. Use the latest \
+tool result as evidence and do not describe code, functions, or what a tool would do. If \
+the tool result already contains the answer, restate the relevant values clearly.\
 """
 
 
@@ -37,6 +43,7 @@ def build_graph():
         base_url=NEBIUS_BASE_URL,
         api_key=os.environ["NEBIUS_API_KEY"],
         model=AGENT_MODEL,
+        temperature=0,
     )
     route = create_router(llm)
 
@@ -76,12 +83,14 @@ def build_graph():
 
     def agent_node(state: AgentState) -> dict:
         """Run the ReAct agent with tool access."""
-        result = react_agent.invoke({"messages": state.messages})
+        try:
+            result = react_agent.invoke(
+                {"messages": state.messages},
+                config={"recursion_limit": MAX_ITERATIONS},
+            )
+        except GraphRecursionError:
+            return fallback_node(state)
         return {"messages": result["messages"][len(state.messages) :]}
-
-    def check_iterations(state: AgentState) -> dict:
-        """Increment iteration counter."""
-        return {"iteration_count": state.iteration_count + 1}
 
     def fallback_node(state: AgentState) -> dict:
         """Return a fallback message when max iterations are reached."""
@@ -101,25 +110,15 @@ def build_graph():
             return "out_of_scope"
         return "agent"
 
-    def should_continue(state: AgentState) -> str:
-        """Check if we've exceeded max iterations."""
-        if state.iteration_count >= MAX_ITERATIONS:
-            return "fallback"
-        return "end"
-
     builder = StateGraph(AgentState)
 
     builder.add_node("router", router_node)
     builder.add_node("agent", agent_node)
-    builder.add_node("check_iterations", check_iterations)
     builder.add_node("out_of_scope", out_of_scope_node)
-    builder.add_node("fallback", fallback_node)
 
     builder.add_edge(START, "router")
-    builder.add_conditional_edges("router", route_decision, {"out_of_scope": "out_of_scope", "agent": "check_iterations"})
-    builder.add_conditional_edges("check_iterations", should_continue, {"fallback": "fallback", "end": "agent"})
+    builder.add_conditional_edges("router", route_decision, {"out_of_scope": "out_of_scope", "agent": "agent"})
     builder.add_edge("agent", END)
     builder.add_edge("out_of_scope", END)
-    builder.add_edge("fallback", END)
 
     return builder.compile()

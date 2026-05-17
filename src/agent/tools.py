@@ -1,7 +1,7 @@
 """Agent tools for querying the Bitext Customer Service dataset."""
 
 import os
-from typing import Optional
+from typing import Literal, Optional
 
 from langchain_core.tools import tool
 from langchain_openai import ChatOpenAI
@@ -11,6 +11,7 @@ from .data import df
 
 NEBIUS_BASE_URL = "https://api.studio.nebius.com/v1/"
 SUMMARIZATION_MODEL = "meta-llama/Meta-Llama-3.1-8B-Instruct"
+MAX_SUMMARY_SAMPLE_ROWS = 60
 
 
 class ListCategoriesInput(BaseModel):
@@ -57,6 +58,8 @@ class GetExamplesInput(BaseModel):
 
     n: int = Field(
         default=5,
+        ge=1,
+        le=20,
         description="Number of example rows to return (1-20).",
     )
     category: Optional[str] = Field(
@@ -72,7 +75,7 @@ class GetExamplesInput(BaseModel):
 class GetDistributionInput(BaseModel):
     """Input for get_distribution."""
 
-    group_by: str = Field(
+    group_by: Literal["intent", "category"] = Field(
         default="intent",
         description="Column to group by: 'intent' or 'category'.",
     )
@@ -228,8 +231,19 @@ def summarize_data(
     if filtered.empty:
         return f"No rows found for category={category}, intent={intent}."
 
+    total_rows = len(filtered)
+    if total_rows > MAX_SUMMARY_SAMPLE_ROWS:
+        summary_rows = filtered.sample(n=MAX_SUMMARY_SAMPLE_ROWS, random_state=7)
+        sample_note = (
+            f" This is a deterministic sample of {MAX_SUMMARY_SAMPLE_ROWS} rows "
+            f"from {total_rows} matching rows, used to keep the LLM prompt bounded."
+        )
+    else:
+        summary_rows = filtered
+        sample_note = f" This includes all {total_rows} matching rows."
+
     rows_text = []
-    for _, row in filtered.iterrows():
+    for _, row in summary_rows.iterrows():
         rows_text.append(f"Customer: {row['instruction']}\nAgent: {row['response']}")
     all_rows = "\n---\n".join(rows_text)
 
@@ -238,9 +252,10 @@ def summarize_data(
         focus_instruction = f" Focus specifically on: {focus}."
 
     prompt = (
-        f"Below are {len(filtered)} customer service interactions"
+        f"Below are {len(summary_rows)} customer service interactions"
         f"{f' from the {category.upper()} category' if category else ''}"
         f"{f' with intent {intent.lower()}' if intent else ''}.\n\n"
+        f"The full filtered dataset contains {total_rows} rows.{sample_note}\n\n"
         f"Provide a concise but thorough summary of these interactions.{focus_instruction}\n"
         f"Include: common themes, typical customer concerns, how agents typically respond, "
         f"and any notable patterns.\n\n"
@@ -254,7 +269,9 @@ def summarize_data(
         temperature=0.3,
     )
     response = llm.invoke(prompt)
-    return f"Summary ({len(filtered)} rows):\n{response.content}"
+    if total_rows > len(summary_rows):
+        return f"Summary ({total_rows} rows, sampled {len(summary_rows)} rows):\n{response.content}"
+    return f"Summary ({total_rows} rows):\n{response.content}"
 
 
 ALL_TOOLS = [
