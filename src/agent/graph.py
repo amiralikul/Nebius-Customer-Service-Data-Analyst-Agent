@@ -1,13 +1,17 @@
 """LangGraph ReAct agent with query routing."""
 
 import os
+from pathlib import Path
+from typing import Any
 
 from langchain.agents import create_agent
 from langchain_core.messages import AIMessage, HumanMessage
+from langchain_core.runnables import RunnableConfig
 from langchain_openai import ChatOpenAI
 from langgraph.errors import GraphRecursionError
 from langgraph.graph import END, START, StateGraph
 
+from .profile import DEFAULT_PROFILE_DIR, UserProfileStore, is_profile_question
 from .router import QueryType, create_router
 from .state import AgentState
 from .tools import ALL_TOOLS
@@ -37,7 +41,15 @@ the tool result already contains the answer, restate the relevant values clearly
 """
 
 
-def build_graph():
+def _session_id_from_state_or_config(state: AgentState, config: RunnableConfig | None) -> str:
+    """Return the active session ID from state, config, or the default."""
+    if state.session_id:
+        return state.session_id
+    configurable: dict[str, Any] = (config or {}).get("configurable", {})
+    return str(configurable.get("thread_id") or "default")
+
+
+def build_graph(checkpointer=None, profile_dir: str | Path = DEFAULT_PROFILE_DIR):
     """Build and compile the agent graph."""
     llm = ChatOpenAI(
         base_url=NEBIUS_BASE_URL,
@@ -52,6 +64,33 @@ def build_graph():
         tools=ALL_TOOLS,
         system_prompt=AGENT_SYSTEM_PROMPT,
     )
+    profile_store = UserProfileStore(profile_dir)
+
+    def profile_node(state: AgentState, config: RunnableConfig | None = None) -> dict:
+        """Update or answer from the persistent user profile."""
+        last_human = None
+        for msg in reversed(state.messages):
+            if isinstance(msg, HumanMessage):
+                last_human = msg.content
+                break
+        if not last_human:
+            return {"profile_handled": False}
+
+        session_id = _session_id_from_state_or_config(state, config)
+        if is_profile_question(last_human):
+            return {
+                "profile_handled": True,
+                "messages": [AIMessage(content=profile_store.describe(session_id))],
+            }
+
+        previous_profile = profile_store.load(session_id)
+        updated_profile = profile_store.update_from_message(session_id, last_human)
+        if updated_profile != previous_profile and "?" not in last_human:
+            return {
+                "profile_handled": True,
+                "messages": [AIMessage(content="I'll remember that.")],
+            }
+        return {"profile_handled": False}
 
     def router_node(state: AgentState) -> dict:
         """Classify the latest user message."""
@@ -110,15 +149,28 @@ def build_graph():
             return "out_of_scope"
         return "agent"
 
+    def profile_decision(state: AgentState) -> str:
+        """Skip dataset routing if the profile node already answered."""
+        if state.profile_handled:
+            return "end"
+        return "router"
+
     builder = StateGraph(AgentState)
 
+    builder.add_node("profile", profile_node)
     builder.add_node("router", router_node)
     builder.add_node("agent", agent_node)
     builder.add_node("out_of_scope", out_of_scope_node)
 
-    builder.add_edge(START, "router")
+    builder.add_edge(START, "profile")
+    builder.add_conditional_edges("profile", profile_decision, {"end": END, "router": "router"})
     builder.add_conditional_edges("router", route_decision, {"out_of_scope": "out_of_scope", "agent": "agent"})
     builder.add_edge("agent", END)
     builder.add_edge("out_of_scope", END)
 
-    return builder.compile()
+    return builder.compile(checkpointer=checkpointer)
+
+
+def studio_graph():
+    """Build the graph entrypoint used by LangGraph Studio."""
+    return build_graph()

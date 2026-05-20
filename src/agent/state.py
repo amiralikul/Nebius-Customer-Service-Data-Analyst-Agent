@@ -14,3 +14,5 @@ class AgentState(BaseModel):
     query_type: Optional[str] = None
     route_reasoning: Optional[str] = None
     iteration_count: int = 0
+    session_id: Optional[str] = None
+    profile_handled: bool = False
