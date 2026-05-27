@@ -43,6 +43,56 @@ Interactive graph visualizer with hot-reload:
 uv run langgraph dev
 ```
 
+## MCP Server
+
+Start the MCP server over stdio:
+
+```bash
+uv run python -m src.agent.mcp_server
+```
+
+For an HTTP client or the MCP Inspector, start the server with streamable HTTP:
+
+```bash
+uv run python -m src.agent.mcp_server --transport streamable-http
+```
+
+Then connect the client to:
+
+```text
+http://localhost:8000/mcp
+```
+
+The server exposes these dataset tools:
+
+- `list_categories`
+- `list_intents`
+- `count_rows`
+- `get_examples`
+- `get_distribution`
+
+Example client configuration for stdio-based MCP clients:
+
+```json
+{
+  "mcpServers": {
+    "customer-service-data": {
+      "command": "uv",
+      "args": ["run", "python", "-m", "src.agent.mcp_server"],
+      "cwd": "/Users/amir/projects/personal/nebius/assignment_3_customer_service"
+    }
+  }
+}
+```
+
+Example tool call to test after connecting:
+
+```text
+Tool: count_rows
+Arguments: {"intent": "get_refund"}
+Expected result: Row count (intent=get_refund): 997
+```
+
 ## Project Structure
 
 ```
@@ -51,6 +101,7 @@ uv run langgraph dev
 ├── src/agent/
 │   ├── __init__.py
 │   ├── graph.py            # Graph definition (Nebius via ChatOpenAI)
+│   ├── mcp_server.py       # FastMCP server exposing dataset tools
 │   ├── profile.py          # Persistent user profile store
 │   └── state.py            # AgentState (Pydantic)
 ```
